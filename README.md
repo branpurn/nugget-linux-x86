@@ -7,6 +7,11 @@ Plus, SE or Classic: a 68000 at 7.83 MHz with no MMU and 4 MB of RAM,
 booting from 800K floppies or a hard disk. It has a shell, networking and a
 small desktop with a mashup of Mac, Lisa and NeXT styling.
 
+An **x86 / i486** port (IBM ThinkPad 755C and QEMU 486) boots from a single
+1.44 MB floppy with NugDesk at 640×480: see [x86/README.md](x86/README.md).
+That work lives in this fork (`branpurn/nugget-linux-x86`); the 68K tree
+stays aligned with upstream Action Retro.
+
 ![Nugget Linux](nugget-penguin.png)
 
 ## What you need
@@ -197,6 +202,7 @@ case-sensitive volume.
 | `desktop/` | The desktop: our apps and our changes to Microwindows |
 | `hfs/` | Mac disk support (libhfs) and Floppy Saver |
 | `docker/` | The build image and toolchain |
+| `x86/` | i486 1.44 MB floppy: container build, kernel config, QEMU tests |
 | `mame/` | Emulator tests and profiling scripts |
 | `sdk/` | For writing your own apps and games: the developer guide, build and disk scripts, templates |
 | `asante/` | Notes from working out the Asante EN/SC's protocol |

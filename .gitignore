@@ -24,10 +24,15 @@ __pycache__/
 /mame/cfg/
 /mame/snap/
 
+# x86 floppy build (kernel tree, rootfs, image, QEMU dumps)
+/x86/build/
+/x86/src/
+
 # build output
 *.dsk
 *.image
 *.hda
+*.img
 /image.bin
 /image-*.bin
 /floppy/build/

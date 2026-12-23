@@ -59,6 +59,7 @@ static unsigned char *scr;		/* (mapped at the first lease) */
  */
 /* (the kernel's cursor, shared with it: the SDK image's copy, or the
  * project's kernel source) */
+#ifndef NUGGET_X86
 #if __has_include("macplus_cursor.h")
 #include "macplus_cursor.h"
 #else
@@ -66,6 +67,14 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 #endif
 static struct macplus_cursor *skc;
 static int skc_held;
+#else
+/* x86: no /dev/kcursor. skc stays NULL; the software pointer path is used. */
+static struct { int on, drawn, dx, dy, h, x, y; } *skc;
+static int skc_held;
+#define mpc_done(c)	((void)(c))
+#define mpc_busy(c)	((void)(c))
+#define mpc_erase(c)	((void)(c))
+#endif
 static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
@@ -645,6 +654,7 @@ static int parse(struct nug_event *e)
 				break;
 			}
 			scr = p;
+#ifndef NUGGET_X86
 			{	/* (the Plus's kernel pointer, if it's there) */
 				int kf = open("/dev/kcursor", O_RDONLY);
 				struct macplus_cursor *c;
@@ -655,6 +665,7 @@ static int parse(struct nug_event *e)
 					close(kf);
 				}
 			}
+#endif
 		}
 		dr[e->win].x = field(in, 1);
 		dr[e->win].y = field(in, 2);
@@ -1967,9 +1978,14 @@ void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *
 						unsigned long *dl = (unsigned long *)dw;
 						const unsigned long *bl = (const unsigned long *)bw;
 						long n = (nb >> 2) - 1;
-
+#ifdef __m68k__
 						__asm__ volatile ("1: move.l (%1)+,(%0)+\n\tdbra %2,1b"
 								  : "+a" (dl), "+a" (bl), "+d" (n) : : "memory");
+#else
+						do {
+							*dl++ = *bl++;
+						} while (n-- > 0);
+#endif
 						dw = (unsigned short *)dl, bw = (const unsigned short *)bl;
 					}
 					if (nb & 2)
