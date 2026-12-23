@@ -1,6 +1,7 @@
 /*
- * nuginit: a small init for Nugget Linux, on the Lisa and the Mac Plus
- * (lisa/mkrootfs.sh and userland/build-userland.sh put it at /sbin/init).
+ * nuginit: a small init for Nugget Linux, on the Lisa, the Mac Plus
+ * (lisa/mkrootfs.sh and userland/build-userland.sh put it at /sbin/init)
+ * and on x86 (-DNUGGET_X86: also mounts /dev and /sys, starts nugdesk).
  *
  * BusyBox's init stays in memory as long as the machine runs, and a BusyBox
  * process holds ~28 KB (its data, bss and stack) -- on a 2 MB Lisa, a good
@@ -49,8 +50,13 @@ static struct {
 	pid_t pid;
 	int absent;		/* no such terminal or program here */
 } kept[] = {
+#ifdef NUGGET_X86
+	{ "/dev/tty1", "/bin/nugdesk", { "nugdesk", 0 } },
+	{ "/dev/ttyS0", "/bin/askfirst", { "askfirst", 0 } },
+#else
 	{ "/dev/tty1", "/bin/sh", { "-sh", 0 } },
 	{ "/dev/ttyS0", "/bin/askfirst", { "askfirst", 0 } },
+#endif
 };
 #define NKEPT	(sizeof(kept) / sizeof(kept[0]))
 
@@ -98,9 +104,24 @@ int main(void)
 	sigaction(SIGTERM, &sa, 0);
 	signal(SIGINT, SIG_IGN);	/* (Ctrl-Alt-Del) */
 
+#ifdef NUGGET_X86
+	mount("none", "/dev", "devtmpfs", 0, 0);
+	mount("none", "/sys", "sysfs", 0, 0);
+#endif
 	mount("proc", "/proc", "proc", 0, 0);
 	mount("tmp", "/tmp", "ramfs", 0, 0);
 	syscall(SYS_syslog, 8, 0, 4);	/* the console log level: warnings up */
+#ifdef NUGGET_X86
+	say("nuginit: started\n");
+	{
+		int sfd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY);
+
+		if (sfd >= 0) {
+			write(sfd, "nuginit: started\n", 17);
+			close(sfd);
+		}
+	}
+#endif
 
 	/* which of them this machine has (the Lisa: no serial port) */
 	for (i = 0; i < NKEPT; i++) {

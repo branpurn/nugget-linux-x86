@@ -1,0 +1,86 @@
+name: x86 floppy
+
+on:
+  push:
+    branches: [master]
+    tags: ['x86-v*']
+    paths:
+      - 'x86/**'
+      - 'userland/nugdesk.c'
+      - 'userland/nugdesk_x86fb.c'
+      - 'userland/nuginit.c'
+      - 'userland/nugapp/**'
+      - 'desktop/mkwmicons.py'
+      - 'desktop/aboutlogo.h'
+      - 'icons/**'
+      - '.github/workflows/x86-floppy.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'x86/**'
+      - 'userland/nugdesk.c'
+      - 'userland/nugdesk_x86fb.c'
+      - 'userland/nuginit.c'
+      - 'userland/nugapp/**'
+      - 'desktop/mkwmicons.py'
+      - 'desktop/aboutlogo.h'
+      - 'icons/**'
+      - '.github/workflows/x86-floppy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  floppy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build floppy in pinned container
+        run: make -C x86 floppy
+
+      - name: Size budget gate
+        run: make -C x86 budget
+
+      - name: QEMU 486 smoke test
+        run: make -C x86 test
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f x86/build/budget.md ]; then
+            cat x86/build/budget.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "### Serial (tail)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 80 x86/build/serial.log 2>/dev/null || echo "(no serial log)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload floppy and screenshot
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nugget-x86-floppy
+          path: |
+            x86/build/nugget-x86-1440.img
+            x86/build/boot.png
+            x86/build/budget.md
+            x86/build/serial.log
+          if-no-files-found: warn
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/x86-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            x86/build/nugget-x86-1440.img
+            x86/build/boot.png
+            x86/build/budget.md
+          generate_release_notes: true
+          body: |
+            Nugget Linux x86 1.44 MB floppy (i486, 640×480 NugDesk).
+            Built from this tag. See `x86/README.md` for QEMU and real-hardware notes.

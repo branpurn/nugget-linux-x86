@@ -1,6 +1,7 @@
 /*
  * nugdesk: the Nugget Linux desktop in one program, on the Mac Plus
- * (-DMACPLUS) and on the Lisa. It looks and works as the Plus's Nano-X
+ * (-DMACPLUS), the Lisa, and on x86 (-DNUGGET_X86: 640x480, software
+ * pointer, compiled-in fonts, isolated /dev/fb0 blit). It looks and works as the Plus's Nano-X
  * desktop (NADS: desktop/, nxfiles and nanowm), drawn straight to the
  * screen with no window server:
  *
@@ -18,10 +19,10 @@
  *   - apps: Terminal (the shell on a pty), NugMon, Eyes, About
  *
  * The system font is the Plus ROM's Chicago, read from the ROM (the Lisa
- * has none: the kernel's 6x11 there); the terminal's and NugMon's is
+ * and x86 have none: the kernel's 6x11 there); the terminal's and NugMon's is
  * X's 6x13 (public domain), as the Plus desktop's. On the Plus the kernel
  * draws the pointer (/dev/kcursor, asm/macplus_cursor.h), as for Nano-X:
- * it moves while we're busy. On the Lisa, we draw it.
+ * it moves while we're busy. On the Lisa and on x86, we draw it.
  *
  * There's no copy of what's under a window: what's uncovered is drawn
  * again (the desktop, then each window from the back). An open menu keeps
@@ -70,7 +71,9 @@ static void keep_in(int on);
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>		/* (rename only) */
+#if defined(MACPLUS) || defined(PROFILE)
 #include <linux/fd.h>
+#endif
 #if defined(MACPLUS) && !defined(SINGLE)	/* (the set's: networking) */
 #include <sys/socket.h>
 #include <net/if.h>
@@ -100,6 +103,17 @@ typedef unsigned short GR_BITMAP;
 #define SH	342
 #define STRIDE	64
 #define MACHINE	"Macintosh"
+#elif defined(NUGGET_X86)
+/*
+ * IBM ThinkPad 755C / QEMU 486 single floppy: 640x480, software pointer,
+ * compiled-in 6x11 (the Lisa fallback). No hfsd, Mac ROM, /proc/macplus_*,
+ * or macplusfb. Drawing is 1-bit into a backbuffer; nugdesk_x86fb.c blits
+ * dirty regions to /dev/fb0 (vesafb / vga16fb / later wd24adv).
+ */
+#define SW	640
+#define SH	480
+#define STRIDE	80
+#define MACHINE	"PC"
 #else
 #define SW	720
 #define SH	364
@@ -384,6 +398,14 @@ static struct rect r_and(struct rect a, struct rect b)
 }
 
 static int r_empty(struct rect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
+#ifdef NUGGET_X86
+static void fb_dirty(struct rect r);
+static void fb_flush(void);
+static int x86_fb_init(int *fbfd);
+#else
+#define fb_dirty(r)	((void)(r))
+#define fb_flush()	((void)0)
+#endif
 static int r_eq(struct rect a, struct rect b)
 {
 	return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
@@ -484,11 +506,106 @@ static void pic_fill(struct rect r)
 static const u8 *fill_pat;		/* PAT's, its top left at fill_ox, fill_oy */
 static int fill_ox, fill_oy;
 
+#ifdef __m68k__
 /* draw68000.S: a fill's rows, a line of text's scanline, by hand */
 void fill_rows(u8 *p, long stride, long h, long longs, long m0, long m1,
 	       const u32 *tab, long how);
 void text_row(u8 *row, const u16 *const *gp, const u8 *wid, long n, long nb,
 	      long r2, long white);
+#else
+/* C stand-in for draw68000.S (x86, and anything without the 68000 rows). */
+static void fill_rows(u8 *p, long stride, long h, long longs, long m0, long m1,
+		      const u32 *tab, long how)
+{
+	long i, op = how & 3;
+
+	for (i = 0; i < h; i++) {
+		u8 *a = p;
+		u32 v = tab[i & 7];
+		u8 b = (u8)v, m0b = (u8)m0, m1b = (u8)m1;
+		long n;
+
+		if (op == 0) {
+			*a = (*a & ~m0b) | (b & m0b);
+			a++;
+		} else if (op == 1)
+			*a++ ^= m0b;
+		else
+			*a++ &= (u8)(b | ~m0b);
+		if (how & 0x100) {
+			if (op == 0)
+				*a++ = b;
+			else if (op == 1)
+				*a++ ^= b;
+			else
+				*a++ &= b;
+		}
+		for (n = longs; n > 0; n--, a += 4) {
+			if (op == 0)
+				*(u32 *)a = v;
+			else if (op == 1)
+				*(u32 *)a ^= v;
+			else
+				*(u32 *)a &= v;
+		}
+		if (how & 0x200) {
+			if (op == 0)
+				*(u16 *)a = (u16)v;
+			else if (op == 1)
+				*(u16 *)a ^= (u16)v;
+			else
+				*(u16 *)a &= (u16)v;
+			a += 2;
+		}
+		if (how & 0x400) {
+			if (op == 0)
+				*a++ = b;
+			else if (op == 1)
+				*a++ ^= b;
+			else
+				*a++ &= b;
+		}
+		if (how & 0x800) {
+			if (op == 0)
+				*a = (*a & ~m1b) | (b & m1b);
+			else if (op == 1)
+				*a ^= m1b;
+			else
+				*a &= (u8)(b | ~m1b);
+		}
+		p += stride;
+	}
+}
+
+static void text_row(u8 *row, const u16 *const *gp, const u8 *wid, long n, long nb,
+		     long r2, long white)
+{
+	unsigned long acc = 0;
+	long k, d1 = nb;
+
+	for (k = 0; k < n; k++) {
+		unsigned long bits = *(const u16 *)((const u8 *)gp[k] + r2);
+
+		acc |= (bits << 16) >> d1;
+		d1 += wid[k];
+		while (d1 >= 8) {
+			if (white)
+				*row++ &= ~(u8)(acc >> 24);
+			else
+				*row++ |= (u8)(acc >> 24);
+			acc <<= 8;
+			d1 -= 8;
+		}
+	}
+	for (k = 0; k < 3 && acc; k++) {
+		if (white)
+			*row++ &= ~(u8)(acc >> 24);
+		else
+			*row++ |= (u8)(acc >> 24);
+		acc <<= 8;
+	}
+}
+#endif
 
 /* the byte of pattern pat on row y */
 static u8 pat_byte(int pat, int y)
@@ -507,6 +624,7 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 
 	if (r_empty(r))
 		return;
+	fb_dirty(r);
 	/*
 	 * The rows by hand (fill_rows): what's the same on each -- the edges'
 	 * masks, the middle's bytes, words and longs, the pattern's eight
@@ -605,6 +723,7 @@ static void put_bits(int x, int y, u16 v, int n, int how)
 
 	if (n <= 0 || y < clip.y0 || y >= clip.y1 || x >= clip.x1 || x + n <= clip.x0)
 		return;
+	fb_dirty(R(x, y, x + n, y + 1));
 	if (x < clip.x0 || x + n > clip.x1) {
 		allow = 0;
 		for (i = 0; i < n; i++)
@@ -637,6 +756,7 @@ static void blit_s(int x, int y, int w, int h, const u16 *bits, int words, int h
 {
 	int r, c;
 
+	fb_dirty(R(x, y, x + w, y + h));
 	for (r = 0; r < h; r++)
 		for (c = 0; c < (w + 15) / 16; c++)
 			put_bits(x + 16 * c, y + r, bits[r * words + c], min(16, w - 16 * c), how);
@@ -646,6 +766,7 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 {
 	int r, c, words = (w + 15) / 16;
 
+	fb_dirty(R(x, y, x + w, y + h));
 	/* (copied on a byte, all of its width inside the clip: its rows' bytes
 	 * straight in -- a paint program's picture, sent whole) */
 	if (how == P_COPY && !(x & 7) && x >= clip.x0 && x + w <= clip.x1 && x >= 0 &&
@@ -889,6 +1010,7 @@ static void text_n(int x, int y, const char *s, int n, int color)
 	r1 = min(font_h, clip.y1 - y);
 	if (r0 >= r1 || x >= clip.x1 || x + w + 16 <= clip.x0)
 		return;
+	fb_dirty(R(x, y, x + w, y + font_h));
 	if ((x < clip.x0 || x < 0 || x + w > clip.x1) && n > 1) {
 		int k = 0, gx = x;
 		const char *p = s;
@@ -1064,6 +1186,7 @@ static void glass_fill(int x0, int y0, int x1, int y1, int dark)
 
 	x0 = max(x0, max(clip.x0, 0)), x1 = min(x1, min(clip.x1, surf_w));
 	y0 = max(y0, clip.y0), y1 = min(y1, clip.y1);
+	fb_dirty(R(x0, y0, x1, y1));
 	for (y = y0; y < y1 && x0 < x1; y++)
 		for (bx = x0 >> 3; bx <= (x1 - 1) >> 3; bx++) {
 			u8 m = bits_in(bx, x0, x1), *p = fb + y * stride + bx;
@@ -1118,6 +1241,7 @@ static void glass_row(int x, int y, const char *t, int n, int dark)
 
 	if (x0 >= x1 || n > TCOLS_MAX || !glass_tables())
 		return;
+	fb_dirty(R(x0, y, x1, y + FH));
 	for (k = 0; k < n; k++) {	/* (each cell's glyph and line, at row 0) */
 		u8 c = t[k];
 		int b = frow_bold && (c & 0x80), gi;
@@ -1483,6 +1607,7 @@ static void ptr_hide_r0(struct rect r)
 #endif
 	if (!ptr_on || r_empty(r_and(r, R(under_x, under_y, under_x + 24, under_y + 16))))
 		return;
+	fb_dirty(R(under_x, under_y, under_x + 24, under_y + 16));
 	for (row = 0; row < 16 && under_y + row < SH; row++)
 		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
 			if (under_y + row >= 0 && (under_x >> 3) + b >= 0) {
@@ -1516,12 +1641,14 @@ static void ptr_show(void)
 			kc_held = 0;
 			mpc_done(kc);	/* (the kernel puts it back) */
 		}
+		fb_flush();
 		return;
 	}
 #endif
 #ifndef MACPLUS
 	if (ptr_leased()) {		/* (over a window that draws itself: hidden) */
 		ptr_hide_r0(R(0, 0, SW, SH));
+		fb_flush();
 		return;
 	}
 #endif
@@ -1533,8 +1660,10 @@ static void ptr_show(void)
 	 * -- taken off whole and drawn again, it was off the screen between,
 	 * and the screen showed it flicker and lag.
 	 */
-	if (ptr_on && under_px == x && under_y == y)
+	if (ptr_on && under_px == x && under_y == y) {
+		fb_flush();
 		return;
+	}
 	{
 		int old = ptr_on, ox = under_x, oy = under_y;
 		int top = old && oy < y ? oy : y, bot = (old && oy > y ? oy : y) + 16;
@@ -1591,6 +1720,8 @@ static void ptr_show(void)
 	under_px = x;
 	under_y = y;
 	ptr_on = 1;
+	fb_dirty(R(under_x, under_y, under_x + 24, under_y + 16));
+	fb_flush();
 }
 
 /* the pointer's moved to x, y (by a script, or our own reckoning) */
@@ -1889,6 +2020,8 @@ static int app_icon(const char *name)
 /* a double click's time: the Lisa, slower, may come to the second late */
 #ifdef MACPLUS
 #define DBL_MS	500
+#elif defined(NUGGET_X86)
+#define DBL_MS	500
 #else
 #define DBL_MS	800
 #endif
@@ -2107,6 +2240,8 @@ static void tray_check(void);
  * wider: "Applications", 80, on one line in an 84 cell) */
 #ifdef MACPLUS
 #define LABEL_IN	2
+#elif defined(NUGGET_X86)
+#define LABEL_IN	4
 #else
 #define LABEL_IN	6
 #endif
@@ -5014,6 +5149,11 @@ static void about(void)
 	p = put_str(p, mac_model());
 	put_str(p, ", Motorola 68000 at 7.83 MHz");
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
+#elif defined(NUGGET_X86)
+	ram = 0;
+	strcpy(a->lines[0], "Nugget Linux x86");
+	strcpy(a->lines[3], "Computer: IBM ThinkPad 755C / QEMU 486");
+	strcpy(a->lines[4], "Screen: 640 x 480, black and white");
 #else
 	ram = 2048;
 	strcpy(a->lines[0], "Nugget Linux on the Apple Lisa");
@@ -5039,6 +5179,8 @@ static void about(void)
 	}
 #ifdef MACPLUS
 	put_str(p, " without an MMU, BusyBox");
+#elif defined(NUGGET_X86)
+	put_str(p, " on i486, BusyBox");
 #else
 	put_str(p, " with the Lisa's MMU, BusyBox");
 #endif
@@ -21178,6 +21320,10 @@ static void keep_in(int on)
  * kernel's 100 ms base slice is there to prevent; see lisa/NOTES.md.)
  */
 
+#ifdef NUGGET_X86
+#include "nugdesk_x86fb.c"
+#endif
+
 int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
@@ -21217,6 +21363,12 @@ int main(int argc, char **argv)
 			close(fd);
 		}
 	}
+#ifdef NUGGET_X86
+	if (x86_fb_init(&fbfd))
+		return 1;
+	fb_fd = fbfd;
+	(void)fix;
+#else
 	fb_fd = fbfd = open("/dev/fb0", O_RDWR);
 	{
 		unsigned long va = 0;
@@ -21234,6 +21386,7 @@ int main(int argc, char **argv)
 		say("nugdesk: can't map the screen\n");
 		return 1;
 	}
+#endif
 	icons = calloc(I_COUNT, sizeof(*icons));
 	if (!icons) {
 		say("nugdesk: no memory\n");
@@ -21280,6 +21433,18 @@ int main(int argc, char **argv)
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
 	ptr_show();
+#ifdef NUGGET_X86
+	{
+		const char msg[] = "nugdesk: started\n";
+		int sfd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY);
+
+		say(msg);
+		if (sfd >= 0) {
+			write(sfd, msg, sizeof(msg) - 1);
+			close(sfd);
+		}
+	}
+#endif
 	tl("painted", 0);
 	script_at = now_ms();
 
