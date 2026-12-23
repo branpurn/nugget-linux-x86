@@ -39,6 +39,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache source tarballs
+        uses: actions/cache@v4
+        with:
+          path: x86/build/cache
+          key: x86-src-${{ hashFiles('x86/versions.env') }}
+          restore-keys: |
+            x86-src-
+
       - name: Build floppy in pinned container
         run: make -C x86 floppy
 

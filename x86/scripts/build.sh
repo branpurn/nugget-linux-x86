@@ -24,20 +24,33 @@ LDFLAGS_USER="-static -no-pie -Wl,--gc-sections -Wl,-s"
 . "$X86/versions.env"
 mkdir -p "$BUILD" "$CACHE" "$BUILD/rootfs"/{bin,sbin,etc,proc,sys,dev,tmp,root,apps}
 
-fetch() {	# url dest sha256
-	local url=$1 dest=$2 sum=$3
+# dest sha256 url [url...]
+fetch() {
+	local dest=$1 sum=$2 url
+	shift 2
 	if [ -f "$dest" ]; then
 		echo "$sum  $dest" | sha256sum -c - && return
 		rm -f "$dest"
 	fi
-	wget -q -O "$dest.part" "$url"
-	mv "$dest.part" "$dest"
-	echo "$sum  $dest" | sha256sum -c -
+	for url in "$@"; do
+		[ -n "$url" ] || continue
+		echo "fetch $url"
+		if wget -4 --tries=5 --timeout=30 --retry-connrefused -O "$dest.part" "$url" \
+			|| curl -4 --retry 5 --connect-timeout 30 -fL -o "$dest.part" "$url"; then
+			if echo "$sum  $dest.part" | sha256sum -c -; then
+				mv "$dest.part" "$dest"
+				return
+			fi
+		fi
+		rm -f "$dest.part"
+	done
+	echo "ERROR: could not fetch $dest" >&2
+	exit 1
 }
 
 if ! command -v "$MUSL_CC" >/dev/null 2>&1; then
 	echo "==> musl $MUSL_VER (i486 static prefix)"
-	fetch "$MUSL_URL" "$CACHE/$MUSL_TAR" "$MUSL_SHA256"
+	fetch "$CACHE/$MUSL_TAR" "$MUSL_SHA256" "$MUSL_URL" "${MUSL_URL_2:-}"
 	MUSL_SRC=$BUILD/musl-src
 	MUSL_PFX=$BUILD/musl-i486
 	rm -rf "$MUSL_SRC"
@@ -65,8 +78,8 @@ EOF
 fi
 
 echo "==> sources"
-fetch "$LINUX_URL" "$CACHE/$LINUX_TAR" "$LINUX_SHA256"
-fetch "$BUSYBOX_URL" "$CACHE/$BUSYBOX_TAR" "$BUSYBOX_SHA256"
+fetch "$CACHE/$LINUX_TAR" "$LINUX_SHA256" "$LINUX_URL" "${LINUX_URL_2:-}"
+fetch "$CACHE/$BUSYBOX_TAR" "$BUSYBOX_SHA256" "$BUSYBOX_URL" "${BUSYBOX_URL_2:-}"
 
 echo "==> icons and fonts"
 mkdir -p "$ROOT/desktop/microwindows/src/nanox"

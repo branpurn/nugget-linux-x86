@@ -48,7 +48,9 @@ live inside the initramfs, not as extra FAT files.
 ## Build (Docker)
 
 The container is pinned (`x86/Dockerfile` + `x86/versions.env`: Debian
-Bookworm, Linux 6.12 LTS, BusyBox 1.36.1, musl 1.2.5).
+Bookworm, Linux 6.12 LTS, BusyBox 1.36.1, musl 1.2.5). musl is built
+inside the container on first run and cached with the kernel/BusyBox
+tarballs, so image rebuilds do not depend on musl.libc.org.
 
 ```sh
 make -C x86 floppy    # x86/build/nugget-x86-1440.img

@@ -7,7 +7,7 @@ ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 X86  := $(ROOT)/x86
 IMAGE ?= nugget-x86-build
 DOCKER ?= docker
-CACHE ?= nugget-x86-cache
+CACHE ?= $(X86)/build/cache
 
 .PHONY: image floppy test budget clean
 
@@ -36,6 +36,7 @@ budget:
 	ROOT=$(ROOT) BUILD=$(X86)/build $(X86)/scripts/budget.sh
 else
 floppy: image
+	mkdir -p $(CACHE)
 	$(RUN) /nugget/x86/scripts/build.sh
 
 test:
